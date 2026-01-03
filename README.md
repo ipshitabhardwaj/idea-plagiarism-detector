@@ -1,0 +1,1 @@
+# idea-plagiarism-detector
