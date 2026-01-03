@@ -1,0 +1,101 @@
+    def find_similar_stories(self, query_text, top_n=10, threshold=0.15):
+        """Find stories similar to query text with genre awareness"""
+        # Try to use advanced similarity if available
+        try:
+            from genre_aware_similarity import GenreAwareSimilarity
+            similarity = GenreAwareSimilarity()
+            use_genre_aware = True
+        except ImportError:
+            # Fallback to basic similarity
+            from basic_similarity import BasicSimilarity
+            similarity = BasicSimilarity()
+            use_genre_aware = False
+        
+        # Try to get genre information
+        try:
+            from genre_classifier import GenreClassifier
+            genre_classifier = GenreClassifier()
+            query_genres = genre_classifier.predict_genre(query_text)
+            query_main_genre = query_genres[0]['genre'] if query_genres else 'Unknown'
+        except:
+            query_main_genre = 'Unknown'
+        
+        results = []
+        
+        for story_id, story_data in self.stories.items():
+            try:
+                # Get story's main genre if available
+                story_genre = 'Unknown'
+                if 'fingerprint' in story_data and 'themes' in story_data['fingerprint']:
+                    # Try to guess genre from themes
+                    themes = story_data['fingerprint'].get('themes', {})
+                    if themes:
+                        # Common theme to genre mapping
+                        theme_to_genre = {
+                            'love_romance': 'Romance',
+                            'revenge': 'Mystery',
+                            'betrayal': 'Drama',
+                            'good_vs_evil': 'Fantasy',
+                            'death': 'Horror'
+                        }
+                        for theme in themes.keys():
+                            if theme in theme_to_genre:
+                                story_genre = theme_to_genre[theme]
+                                break
+                
+                # Genre penalty for mismatches
+                genre_penalty = 1.0
+                if (query_main_genre != 'Unknown' and story_genre != 'Unknown' and 
+                    query_main_genre != story_genre):
+                    
+                    # Big penalty for completely different genres
+                    fantasy_keywords = ['wizard', 'magic', 'spell', 'dragon', 'castle']
+                    mystery_keywords = ['detective', 'murder', 'crime', 'clue', 'investigate']
+                    
+                    query_lower = query_text.lower()
+                    story_lower = story_data.get('text', '').lower()
+                    
+                    # Check if query is fantasy but story is mystery/horror
+                    is_query_fantasy = any(word in query_lower for word in fantasy_keywords)
+                    is_story_mystery = any(word in story_lower for word in mystery_keywords)
+                    
+                    if is_query_fantasy and is_story_mystery:
+                        genre_penalty = 0.4  # 60% penalty
+                    else:
+                        genre_penalty = 0.7  # 30% penalty
+                
+                # Compare texts
+                if use_genre_aware:
+                    comparison = similarity.compare_texts(query_text, story_data['text'])
+                    base_score = comparison.get('combined', 0)
+                else:
+                    comparison = similarity.compare_texts(query_text, story_data['text'])
+                    base_score = comparison.get('combined', 0)
+                
+                # Apply genre penalty
+                adjusted_score = base_score * genre_penalty
+                
+                # Small boost for same genre
+                if query_main_genre == story_genre and query_main_genre != 'Unknown':
+                    adjusted_score = min(adjusted_score * 1.2, 1.0)
+                
+                if adjusted_score >= threshold:
+                    results.append({
+                        'id': story_id,
+                        'name': story_data['name'],
+                        'similarity_score': adjusted_score,
+                        'text_similarity': base_score,
+                        'genre_penalty': genre_penalty,
+                        'query_genre': query_main_genre,
+                        'story_genre': story_genre,
+                        'details': comparison,
+                        'keywords': story_data['keywords'][:5]
+                    })
+                    
+            except Exception as e:
+                # Skip this story if error
+                continue
+        
+        # Sort by adjusted similarity score
+        results.sort(key=lambda x: x['similarity_score'], reverse=True)
+        return results[:top_n]
